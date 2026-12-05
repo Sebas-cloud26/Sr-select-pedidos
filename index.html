@@ -462,6 +462,7 @@ body.nav-mode .lede, body.nav-mode #summary, body.nav-mode .toolbar, body.nav-mo
   var lastScroll = 0, autoTried = false, draftTimer = null;
   var PAGE = 60;
   var CON_SALDO = 'Con saldo';
+  var connecting = true, slow = false;
 
   var $ = function (id) { return document.getElementById(id); };
   var esc = function (s) {
@@ -588,10 +589,12 @@ body.nav-mode .lede, body.nav-mode #summary, body.nav-mode .toolbar, body.nav-mo
   function renderBanner() {
     var msg = '';
     if (DEMO) msg = 'Ejemplo con 200 pedidos inventados para ver cómo se comporta la aplicación. Nada de esto es real y no se guarda.';
-    else if (!db) msg = 'Esta página guarda los pedidos en tu cuenta de Claude. Ábrela desde Claude con tu sesión iniciada para ver y agregar pedidos.';
+    else if (!db && connecting) msg = slow ? 'Está tardando en conectar con tus datos. Revisa el internet o toca «Recargar».' : '';
+    else if (!db) msg = 'No se pudo conectar con tus datos. Tus pedidos no se han perdido: revisa que hayas iniciado sesión en Claude con tu cuenta y toca «Recargar».';
     else if (loadError) msg = loadError;
     else if (!canWrite) msg = 'Puedes ver los pedidos, pero no agregarlos ni cambiarlos con esta cuenta.';
-    $('banner').innerHTML = msg ? '<p class="notice" role="status">' + esc(msg) + '</p>' : '';
+    var retry = !DEMO && (!db || loadError) && (slow || !connecting);
+    $('banner').innerHTML = msg ? '<p class="notice" role="status">' + esc(msg) + (retry ? ' <button type="button" class="mini" data-reload style="margin:8px 0 0;display:block">Recargar</button>' : '') + '</p>' : '';
     $('fab').hidden = !(db && canWrite);
   }
 
@@ -649,7 +652,8 @@ body.nav-mode .lede, body.nav-mode #summary, body.nav-mode .toolbar, body.nav-mo
     $('util').hidden = !isU; $('list').hidden = isU; $('q').hidden = isU; $('chips').hidden = isU;
     if (isU) { $('fab').hidden = true; $('clientbar').innerHTML = ''; renderUtil(); return; }
     var list = $('list');
-    if (!loaded && db) { $('clientbar').innerHTML = ''; list.innerHTML = '<div class="empty"><p>Cargando pedidos…</p></div>'; return; }
+    if (!DEMO && ((!loaded && db) || (!db && connecting))) { $('clientbar').innerHTML = ''; list.innerHTML = '<div class="empty"><p>Cargando pedidos…</p></div>'; return; }
+    if (!DEMO && (!db || (loadError && !orders.length))) { $('clientbar').innerHTML = ''; list.innerHTML = ''; return; }
     if (!orders.length) {
       $('clientbar').innerHTML = '';
       list.innerHTML = '<div class="empty">' + ICON_BAG + '<h2>Aún no hay pedidos</h2><p>' +
@@ -1484,8 +1488,11 @@ body.nav-mode .lede, body.nav-mode #summary, body.nav-mode .toolbar, body.nav-mo
     renderList(); return;
   }
 
+  document.addEventListener('click', function (e) { if (e.target.closest('[data-reload]')) location.reload(); });
+  var slowTimer = setTimeout(function () { slow = true; renderList(); }, 12000);
   Promise.all([use('db'), use('assets'), use('user')]).then(function (r) {
     db = r[0]; assets = r[1]; user = r[2];
+    connecting = false; clearTimeout(slowTimer);
     if (assets && assets.list) assets.list().then(function (res) {
       (res.assets || []).forEach(function (a) { urlMap[a.id] = a.url; });
       renderList();
@@ -1513,7 +1520,7 @@ body.nav-mode .lede, body.nav-mode #summary, body.nav-mode .toolbar, body.nav-mo
         renderList();
       });
     });
-  }).catch(function () { loaded = true; renderList(); });
+  }).catch(function () { connecting = false; clearTimeout(slowTimer); loaded = true; renderList(); });
 })();
 </script>
 <script>
@@ -1535,7 +1542,7 @@ body.nav-mode .lede, body.nav-mode #summary, body.nav-mode .toolbar, body.nav-mo
   var db = null, canWrite = true, busy = false, started = false;
   var compras = [], ventas = [], gastos = [], fotos = [];
   var assets = null, urlMap = {}, pick = null, cardKey = null;
-  var loadErr = '';
+  var loadErr = '', navConnecting = true;
   var ICON_IMG = '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 8"/></svg>';
   var tab = store('srNavTab') || 'inv', arm = null;
 
@@ -1676,8 +1683,8 @@ body.nav-mode .lede, body.nav-mode #summary, body.nav-mode .toolbar, body.nav-mo
     ['inv', 'comp', 'vent', 'gas'].forEach(function (t) { $('n-' + t).hidden = t !== tab; });
     var canW = !!db && canWrite;
     Array.prototype.forEach.call(document.querySelectorAll('#nav .n-w'), function (el) { el.hidden = !canW; });
-    var ro = $('n-ro'); ro.hidden = !loadErr && (canW || tab === 'inv');
-    ro.textContent = loadErr ? loadErr : !db ? 'Abre la página desde Claude con tu sesión iniciada para registrar movimientos.' : 'Con esta cuenta solo puedes ver la información.';
+    var ro = $('n-ro'); ro.hidden = !!db && !loadErr && (canW || tab === 'inv');
+    ro.textContent = loadErr ? loadErr : !db ? (navConnecting ? 'Conectando con tus datos…' : 'No se pudo conectar con tus datos. Tus registros no se han perdido: recarga la página.') : 'Con esta cuenta solo puedes ver la información.';
 
     $('n-prods').innerHTML = ps.map(function (p) { return '<option value="' + esc(p.nombre) + '">'; }).join('');
 
@@ -1692,7 +1699,7 @@ body.nav-mode .lede, body.nav-mode #summary, body.nav-mode .toolbar, body.nav-mo
         '<span>Utilidad</span><b class="' + (p.utilidad < 0 ? 'neg' : p.vendido ? 'ok' : '') + '">' + esc(money(p.utilidad)) + '</b><span>Invertido</span><b>' + esc(money(p.invertido)) + '</b></div>' +
         '<div class="iact">' + (canW && p.stock > 0 ? '<button type="button" class="btn" data-sell="' + esc(p.key) + '">Vender</button>' : '') +
         (canW ? '<button type="button" class="btn" data-foto="' + esc(p.key) + '">' + (fi ? 'Cambiar foto' : 'Agregar foto') + '</button>' : '') + '</div></article>';
-    }).join('') : '<div class="empty"><h2>El inventario está vacío</h2><p>' + (canW ? 'Ve a «Compras» y registra lo primero que compraste: producto, cantidad y precio. Aparecerá aquí con sus unidades disponibles.' : 'Cuando se registre la primera compra aparecerá aquí.') + '</p></div>';
+    }).join('') : !db ? '' : '<div class="empty"><h2>El inventario está vacío</h2><p>' + (canW ? 'Ve a «Compras» y registra lo primero que compraste: producto, cantidad y precio. Aparecerá aquí con sus unidades disponibles.' : 'Cuando se registre la primera compra aparecerá aquí.') + '</p></div>';
 
     // Compras
     var cs = compras.slice().sort(byDate);
@@ -1857,9 +1864,9 @@ body.nav-mode .lede, body.nav-mode #summary, body.nav-mode .toolbar, body.nav-mo
   }
   function start() {
     if (started) return; started = true;
-    if (!(window.claude && window.claude.use)) { render(); return; }
+    if (!(window.claude && window.claude.use)) { navConnecting = false; render(); return; }
     Promise.all([window.claude.use('db'), window.claude.use('user'), window.claude.use('assets')]).then(function (r) {
-      db = r[0]; var user = r[1]; assets = r[2];
+      db = r[0]; var user = r[1]; assets = r[2]; navConnecting = false;
       if (assets && assets.list) assets.list().then(function (res) { (res.assets || []).forEach(function (a) { urlMap[a.id] = a.url; }); render(); }, function () {});
       if (!db) { render(); return; }
       return Promise.resolve(user && user.can ? user.can('data.write') : null).then(function (cw) {
@@ -1870,7 +1877,7 @@ body.nav-mode .lede, body.nav-mode #summary, body.nav-mode .toolbar, body.nav-mo
         listen('nav_fotos', function (v) { fotos = v; });
         render();
       });
-    }).catch(function () { render(); });
+    }).catch(function () { navConnecting = false; render(); });
   }
 
   ['nc-fecha', 'nv-fecha', 'ng-fecha'].forEach(function (id) { $(id).value = today(); });
